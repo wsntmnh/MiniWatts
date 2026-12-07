@@ -232,9 +232,17 @@ current into the cell fell from 0.76 A to 0.51 A; over USB-C the same pair equal
 `UsbHvcMenu` profile's `MaxVoltage` × `MaxCurrent` exactly (5 V × 3 A) while the phone
 drew 3.9 W. Use it for the rating, never for live draw.
 
-**A `UsbHvcMenu` entry of 65535 mV × 65535 mA is a placeholder, not a profile.** An
-iPhone 18 Pro Max listed one as its seventh entry; `adapterProfiles` drops it. What it
-stands for is not known.
+**A `UsbHvcMenu` entry of 65535 mV × 65535 mA is an Augmented PDO iOS did not decode.**
+An iPhone 18 Pro Max listed one as its seventh entry. A fixed PDO cannot hold
+65535 — fixed PDOs max out at 51.15 V / 10.23 A — so the entry is an APDO, which
+on an iPhone is AVS (USB PD 3.1/3.2, 100 mV steps from 15 V up to the top fixed
+level). `adapterProfiles` keeps it as an adjustable profile instead of dropping
+it: `MinVoltage` is the range floor when the entry reports one, and the row is
+labelled AVS with the range it could read. Inference, not verified: no raw dump
+has yet shown an AVS entry's keys, so `MinVoltage` is read on the strength of
+the `MaxVoltage` naming alone, and a fully undecoded entry shows as a bare AVS
+row with no numbers. The entry is still in Raw data's adapter details, which is
+where the keys would be confirmed.
 
 **No discharge-current sensor exists.** Discharge power comes from the %-rate estimate
 against a pack energy the user sets in Settings. Until they do, `PowerMonitor.modelRating`

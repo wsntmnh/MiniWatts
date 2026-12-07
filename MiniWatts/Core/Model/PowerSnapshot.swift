@@ -12,16 +12,59 @@ nonisolated enum ChargeHoldState: String, Codable, Hashable, Sendable {
 }
 
 /// One advertised USB-PD / HVC power profile from the adapter's menu.
+///
+/// A fixed profile is one voltage at a maximum current. An adjustable profile —
+/// an Augmented PDO, which on an iPhone is AVS (USB PD 3.1/3.2, voltage in
+/// 100 mV steps from 15 V up to the top fixed level) — is a voltage *range* at
+/// a maximum current. iOS reports the range floor in `MinVoltage` when it
+/// decodes the APDO at all; when it does not, `MaxVoltage` and `MaxCurrent`
+/// arrive as 65535 (all bits set), which can never be a fixed PDO value —
+/// fixed PDOs max out at 51.15 V / 10.23 A. Those entries used to be dropped;
+/// they are the AVS profile, so they are kept and shown as adjustable with
+/// whatever the entry did report.
 nonisolated struct PDProfile: Identifiable, Hashable {
     let index: Int
-    let voltageMillivolts: Int
-    let currentMilliamps: Int
+    /// Maximum voltage in mV. Nil when iOS did not decode the entry (65535).
+    let voltageMillivolts: Int?
+    /// Maximum current in mA. Nil when iOS did not decode the entry (65535).
+    let currentMilliamps: Int?
+    /// Minimum voltage in mV for an adjustable profile, from `MinVoltage`.
+    let minVoltageMillivolts: Int?
+
+    /// True for an Augmented PDO (AVS on an iPhone): the entry carries a
+    /// `MinVoltage`, or iOS left the voltage/current as the 65535 placeholder.
+    var isAdjustable: Bool {
+        minVoltageMillivolts != nil || voltageMillivolts == nil || currentMilliamps == nil
+    }
 
     var id: Int { index }
-    var volts: Double { Double(voltageMillivolts) / 1000 }
-    var amps: Double { Double(currentMilliamps) / 1000 }
-    var watts: Double { volts * amps }
-    var label: String { String(format: "%.1f V × %.2f A", volts, amps) }
+    var volts: Double? { voltageMillivolts.map { Double($0) / 1000 } }
+    var amps: Double? { currentMilliamps.map { Double($0) / 1000 } }
+    var watts: Double? {
+        guard let volts, let amps else { return nil }
+        return volts * amps
+    }
+    var label: String {
+        if isAdjustable {
+            let minText = minVoltageMillivolts.map { String(format: "%.1f", Double($0) / 1000) }
+            let maxText = voltageMillivolts.map { String(format: "%.1f", Double($0) / 1000) }
+            let ampText = currentMilliamps.map { String(format: "%.2f", Double($0) / 1000) }
+            if let minText, let maxText, let ampText {
+                return "\(minText)–\(maxText) V × \(ampText) A · AVS"
+            }
+            if let minText, let ampText {
+                return "\(minText) V+ × \(ampText) A · AVS"
+            }
+            if let ampText {
+                return "AVS · up to \(ampText) A"
+            }
+            if let minText {
+                return "\(minText) V+ · AVS"
+            }
+            return "AVS"
+        }
+        return String(format: "%.1f V × %.2f A", volts ?? 0, amps ?? 0)
+    }
 }
 
 /// Every temperature sensor that sits in one zone of the phone.
@@ -444,8 +487,8 @@ nonisolated struct PowerSnapshot: @unchecked Sendable {
     /// check in `PowerMonitor` is what can tell, minutes later.
     var mayReadHalfInput: Bool {
         guard Self.readsHalfAtHighPower, externalConnected, !adapterIsWireless,
-              let profile = negotiatedProfile else { return false }
-        return profile.watts > 30
+              let profile = negotiatedProfile, let watts = profile.watts else { return false }
+        return watts > 30
     }
 
     /// The hottest live sensor in a zone. Nil when the zone is absent, or holds
@@ -603,7 +646,7 @@ nonisolated struct PowerSnapshot: @unchecked Sendable {
     /// The adapter's nameplate rating: what it says it can deliver in total.
     var adapterRatedWatts: Double? {
         if let watts = int("Watts", in: adapter) { return Double(watts) }
-        if let profile = negotiatedProfile { return profile.watts }
+        if let profile = negotiatedProfile, let watts = profile.watts { return watts }
         return adapterCeilingWatts
     }
 
@@ -683,18 +726,34 @@ nonisolated struct PowerSnapshot: @unchecked Sendable {
     var adapterProfiles: [PDProfile] {
         guard let menu = adapter?["UsbHvcMenu"] as? [[String: Any]] else { return [] }
         return menu.compactMap { entry in
-            guard let voltage = int("MaxVoltage", in: entry),
-                  let current = int("MaxCurrent", in: entry) else { return nil }
-            // An iPhone 18 Pro Max listed a seventh profile of 65535 mV × 65535 mA,
-            // which the page drew as "65.5 V × 65.53 A, 4295 W". All bits set is a
-            // placeholder, not an offer; what it stands for is not known. The entry
-            // is still in Raw data's adapter details.
-            guard voltage > 0, current > 0, voltage != 0xFFFF, current != 0xFFFF else { return nil }
-            return PDProfile(index: int("Index", in: entry) ?? 0,
-                             voltageMillivolts: voltage,
-                             currentMilliamps: current)
+            let index = int("Index", in: entry) ?? 0
+            let voltage = int("MaxVoltage", in: entry)
+            let current = int("MaxCurrent", in: entry)
+            let minVoltage = int("MinVoltage", in: entry)
+            // 65535 (all bits set) is the placeholder iOS leaves when it did not
+            // decode a PDO into a fixed voltage/current. A fixed PDO cannot hold
+            // it — fixed PDOs max out at 51.15 V / 10.23 A — so the entry is an
+            // Augmented PDO: AVS on an iPhone (USB PD 3.1/3.2, 100 mV steps from
+            // 15 V up to the top fixed level). An iPhone 18 Pro Max lists one as
+            // its seventh entry. It is kept as an adjustable profile, with
+            // `MinVoltage` as the range floor when the entry reports one, rather
+            // than dropped as if the adapter had not offered it.
+            let isPlaceholder = voltage == 0xFFFF || current == 0xFFFF
+            let maxVoltage = (voltage == 0xFFFF) ? nil : voltage
+            let maxCurrent = (current == 0xFFFF) ? nil : current
+            if !isPlaceholder, minVoltage == nil {
+                // A fixed profile needs a voltage and a current.
+                guard maxVoltage != nil, maxCurrent != nil else { return nil }
+            }
+            return PDProfile(index: index,
+                             voltageMillivolts: maxVoltage,
+                             currentMilliamps: maxCurrent,
+                             minVoltageMillivolts: minVoltage)
         }
-        .sorted { $0.voltageMillivolts < $1.voltageMillivolts }
+        .sorted {
+            ($0.voltageMillivolts ?? $0.minVoltageMillivolts ?? Int.max)
+                < ($1.voltageMillivolts ?? $1.minVoltageMillivolts ?? Int.max)
+        }
     }
 
     /// The profile currently in use, from the adapter's active index.
@@ -704,7 +763,8 @@ nonisolated struct PowerSnapshot: @unchecked Sendable {
             return profile
         }
         if let voltage = adapterVoltageMillivolts, let current = adapterCurrentMilliamps, voltage > 0 {
-            return PDProfile(index: -1, voltageMillivolts: voltage, currentMilliamps: current)
+            return PDProfile(index: -1, voltageMillivolts: voltage, currentMilliamps: current,
+                             minVoltageMillivolts: nil)
         }
         return nil
     }

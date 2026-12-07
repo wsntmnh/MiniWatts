@@ -366,8 +366,18 @@ struct ProfileRow: View {
                 .foregroundStyle(isActive ? Color.mwAccent : Color.mwMuted.opacity(0.5))
             Text(verbatim: profile.label)
                 .mwMono(size: 13, weight: isActive ? .semibold : .regular)
+            if profile.isAdjustable {
+                Text(verbatim: "AVS")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .foregroundStyle(Color.mwAccent)
+                    .background(
+                        Capsule().fill(Color.mwAccent.opacity(0.15))
+                    )
+            }
             Spacer()
-            Text(String(format: "%.0f W", profile.watts))
+            Text(profile.watts.map { String(format: "%.0f W", $0) } ?? "—")
                 .mwReadout(size: 14, weight: .semibold)
                 .foregroundStyle(isActive ? Color.mwAccent : Color.mwMuted)
         }
